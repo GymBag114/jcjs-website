@@ -214,6 +214,8 @@ export function createJoinPrint(ctx, scene, union, emblemMotion, repaint, reduce
         // inside while the lettering unfolds, including on a translated sheet.
         const hitTop = touchLayout.matches ? top : box.top;
         const hitRight = touchLayout.matches ? boundRight : Math.max(box.left + box.width, boundRight);
+        impression.style.setProperty('--disc-left', box.sheet.discLeft - left + 'px');
+        impression.style.setProperty('--disc-size', box.sheet.discSize + 'px');
         Object.assign(impression.style, {
           left: left - pan + 'px',
           top: hitTop + 'px',

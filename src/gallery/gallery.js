@@ -1,43 +1,21 @@
+import { printFrame } from './plates.js';
+import { vignette } from '../artwork/engraving.js';
 import { drawSloganPrint } from '../artwork/slogan-prints.js';
-import { printDensity } from '../core/render-budget.js';
+import { constrainedRendering, printDensity } from '../core/render-budget.js';
 import { createUnionArtwork } from '../artwork/union.js';
 import { createJoinPrint } from '../join/join-print.js';
 
-// Each opaque tile has the same staggered 1.6px dots. Recording their four
-// covered pixels on all 256 background levels preserves the browser's own
-// edge blending, including the rounding on translucent ink.
-function dotColors(color) {
-  const strip = document.createElement('canvas');
-  strip.width = 512;
-  strip.height = 2;
-  const ctx = strip.getContext('2d', { willReadFrequently: true });
-  const ramp = ctx.createImageData(512, 2);
-  for (let i = 0; i < ramp.data.length; i += 4) {
-    ramp.data.fill((i >> 3) & 255, i, i + 3);
-    ramp.data[i + 3] = 255;
-  }
-  ctx.putImageData(ramp, 0, 0);
-  ctx.fillStyle = color;
-  for (let x = 0; x < 512; x += 2) ctx.fillRect(x, 0, 1.6, 1.6);
-  return ctx.getImageData(0, 0, 512, 2).data;
-}
-
-function applyDots(ctx, colors) {
-  const { width, height } = ctx.canvas;
-  const pixels = ctx.getImageData(0, 0, width, height);
-  const rgba = pixels.data;
-  for (let y = 1; y < height; y += 7) {
-    for (let x = (y % 2) * 3; x < width; x += 7) {
-      for (let row = 0; row < 2 && y + row < height; row++) {
-        for (let col = 0; col < 2 && x + col < width; col++) {
-          const dst = ((y + row) * width + x + col) * 4;
-          const edge = (row * 512 + col) * 4;
-          for (let c = 0; c < 3; c++) rgba[dst + c] = colors[rgba[dst + c] * 8 + edge + c];
-        }
-      }
-    }
-  }
-  ctx.putImageData(pixels, 0, 0);
+// One 7 × 14 repeat captures both staggered rows. Printing this directly
+// avoids a synchronous readback and CPU rewrite of every 512 × 512 tile.
+function dotScreen(g, color) {
+  const tile = document.createElement('canvas');
+  tile.width = 7;
+  tile.height = 14;
+  const dots = tile.getContext('2d');
+  dots.fillStyle = color;
+  dots.fillRect(3, 1, 1.6, 1.6);
+  dots.fillRect(0, 8, 1.6, 1.6);
+  return g.createPattern(tile, 'repeat');
 }
 
 // Positions are in viewport widths along a single horizontal exhibition.
@@ -47,14 +25,13 @@ export function createGallery(scene, reducedMotion, emblemMotion, sheetEase, onC
   const poster = scene.querySelector('.poster');
   const towerPlane = scene.querySelector('.tower');
   const overprint = scene.querySelector('.print-overprint');
-  // The eight print layers that travel with the camera. Offsets are written
+  // The print layers that travel with the camera. Offsets are written
   // straight onto them so no inherited property invalidates the poster subtree.
   const ringFar = poster.querySelector('.ring-far');
   const ringNear = poster.querySelector('.ring-near');
   const blade = poster.querySelector('.print-blade');
   const dots = poster.querySelector('.print-dots');
   const orbitLayer = poster.querySelector('.print-orbits');
-  const satellites = poster.querySelector('.print-satellites');
   const band = poster.querySelector('.print-band');
   const title = poster.querySelector('.print-title');
   const sky = scene.querySelector('.sky img');
@@ -117,23 +94,33 @@ export function createGallery(scene, reducedMotion, emblemMotion, sheetEase, onC
   ]);
   // Original tile IDs also identify the matching UNION trails.
   const narrowNodes = new Map([
-    [0, [0.15, 0.26, 0.14]],
+    [0, [0.18, 0.172, 0.16]],
     [3, [0.51, 0.49, 0.63]],
-    [6, [0.88, 0.73, 0.17]],
-    [10, [1.22, 0.36, 0.13]],
+    [6, [0.83, 0.82, 0.18]],
+    [10, [1.28, 0.81, 0.15]],
     [12, [1.63, 0.55, 0.61]],
-    [15, [1.98, 0.26, 0.18]],
-    [18, [2.26, 0.67, 0.15]],
+    [15, [1.96, 0.182, 0.19]],
+    [18, [2.31, 0.18, 0.153]],
     [21, [2.69, 0.45, 0.64]],
-    [24, [3.06, 0.72, 0.18]],
-    [27, [3.45, 0.31, 0.12]],
-    [29, [3.96, 0.55, 0.57]],
-    [30, [4.36, 0.77, 0.13]],
+    [24, [3.04, 0.82, 0.177]],
+    [27, [3.56, 0.17, 0.14]],
+    [29, [3.92, 0.5, 0.59]],
+    [30, [4.28, 0.83, 0.14]],
   ]);
   const desktopIds = nodes.map((_, i) => i);
   const narrowIds = [...narrowNodes.keys()];
   let narrow = false;
   const tiles = new Map();
+  const features = [...labels.keys()];
+  const supplements = new Map([
+    [0, 2],
+    [2, 3],
+    [5, 1],
+    [10, 0],
+  ]);
+  let travelStops = [];
+  let wheelStop;
+
   const dotInks = new Map();
   const union = createUnionArtwork(ctx, emblemMotion);
   const unionPage = 1.62;
@@ -158,16 +145,19 @@ export function createGallery(scene, reducedMotion, emblemMotion, sheetEase, onC
     raf = 0,
     last = 0;
 
-  function getTile(i, label) {
-    const key = label || i;
+  function getTile(i, label, supplement) {
+    // The closing composition uses its original photographic fragments,
+    // even where a previous frame has the same crop number.
+    const key = label || (supplement === undefined ? i : 'plate-' + supplement);
     if (tiles.has(key)) return tiles.get(key);
-    const img = [tower, sky, ground, tower][i % 4];
-    if (!img.naturalWidth || (label && !tower.naturalWidth)) return;
+    const img = label ? tower : [tower, sky, ground, tower][i % 4];
+    if ((!img.complete || !img.naturalWidth) && supplement === undefined) return;
     const tile = document.createElement('canvas');
     tile.width = tile.height = 512;
-    const g = tile.getContext('2d', { willReadFrequently: true });
+    const g = tile.getContext('2d');
     const light = i % 3 === 0;
     if (label) drawSloganPrint(g, label, tower);
+    else if (supplement !== undefined) vignette(g, supplement);
     else {
       g.fillStyle = light ? '#e5dfd2' : i % 3 === 1 ? '#9b3029' : '#302d28';
       g.fillRect(0, 0, 512, 512);
@@ -190,22 +180,28 @@ export function createGallery(scene, reducedMotion, emblemMotion, sheetEase, onC
       }
     }
     const color = light ? '#372a2036' : '#eee6cc38';
-    if (!dotInks.has(color)) dotInks.set(color, dotColors(color));
-    applyDots(g, dotInks.get(color));
+    if (!dotInks.has(color)) dotInks.set(color, dotScreen(g, color));
+    g.fillStyle = dotInks.get(color);
+    g.fillRect(0, 0, tile.width, tile.height);
     tiles.set(key, tile);
     return tile;
   }
 
   function nodeTile(i) {
-    return getTile((i === 29 ? 3 : i === 24 ? 6 : i) % 12, labels.get(i));
+    const crop = (i === 29 ? 3 : i === 24 ? 6 : i) % 12;
+    const label = labels.get(i);
+    return getTile(crop, label, !label && i < 25 ? supplements.get(crop) : undefined);
   }
 
   let nextTile = 0;
   function warmNextTile() {
-    if (nextTile === nodes.length) return false;
+    const ids = narrow ? narrowIds : desktopIds;
+    // Limit off-screen caching on touch devices to the first group.
+    const count = constrainedRendering ? (narrow ? 3 : 7) : ids.length;
+    if (nextTile >= count) return false;
     if (![sky, ground, tower].every((image) => image.complete && image.naturalWidth)) return false;
-    nodeTile(nextTile++);
-    return nextTile < nodes.length;
+    nodeTile(ids[nextTile++]);
+    return nextTile < count;
   }
 
   let lastPosterDistance;
@@ -215,9 +211,27 @@ export function createGallery(scene, reducedMotion, emblemMotion, sheetEase, onC
     width = scene.clientWidth;
     height = scene.clientHeight;
     portrait = width / height <= 0.8;
+    clearTimeout(wheelStop);
+    const oldStop = travelStops.indexOf(target);
+    if (narrow !== width < height) nextTile = 0;
     narrow = width < height;
     end = narrow ? 3.42 : 2.55;
-    scene.classList.toggle('join-portrait', narrow);
+    // Solve for the optical centre of each named print including parallax.
+    const span = approach + end;
+    travelStops = [
+      0,
+      ...features.map((id) => {
+        const nx = (narrow ? narrowNodes.get(id) : nodes[id])[0];
+        let camera = nx - 0.5;
+        for (let n = 0; n < 9; n++) camera = nx - 0.5 - (depths[id] - 1) * parallaxAt(camera);
+        return (camera + approach) / span;
+      }),
+      1,
+    ];
+    if (oldStop > 0 && oldStop <= features.length) {
+      pos = target = travelStops[oldStop];
+      onChange(target);
+    }
     const wasHidden = footer.hidden;
     footer.hidden = false;
     footerWidth = parseFloat(getComputedStyle(footer).width);
@@ -251,10 +265,9 @@ export function createGallery(scene, reducedMotion, emblemMotion, sheetEase, onC
     };
     slide(ringFar, t * 0.74);
     slide(ringNear, t * (portrait ? 1.91 : 1.31));
-    slide(blade, t * 1.09);
+    slide(blade, t * (portrait ? 1.39 : 1.31));
     slide(dots, t * 1.31);
     slide(orbitLayer, t * 1.31);
-    slide(satellites, t * 1.52);
     towerPlane.style.translate = -t * (paperWidth * 1.36 + 200) + 'px 0';
     towerPlane.style.setProperty('--tower-lift', 1 + 0.045 * Math.min(t, 1));
 
@@ -268,6 +281,11 @@ export function createGallery(scene, reducedMotion, emblemMotion, sheetEase, onC
     slide(band, strip);
     slide(title, strip);
     slide(overprint, strip);
+  }
+
+  function parallaxAt(camera) {
+    const wave = camera <= 0 ? camera : (end / Math.PI) * Math.sin((Math.PI * camera) / end);
+    return wave * (narrow ? 0.28 : 1);
   }
 
   function render() {
@@ -289,6 +307,9 @@ export function createGallery(scene, reducedMotion, emblemMotion, sheetEase, onC
     const finale = emblemMotion(clock * 420).front;
     const camera = distance - approach;
     const unit = Math.min(width, height * (portrait ? 0.94 : 1.65));
+    // Centre the title and tower as one block, with space for the two
+    // neighbouring prints even on a nearly square portrait viewport.
+    const endUnit = Math.min(width, height * 0.67);
     const endpoint = smooth((camera - end + 0.47) / 0.47);
     canvas.hidden = !pos;
     scene.classList.toggle('in-gallery', !!pos);
@@ -311,23 +332,62 @@ export function createGallery(scene, reducedMotion, emblemMotion, sheetEase, onC
     ctx.clearRect(0, 0, width, height);
     // At camera zero and at the endpoint the frames land on their composed
     // coordinates. Between them, closer frames cross the lens faster.
-    const parallax = camera <= 0 ? camera : (end / Math.PI) * Math.sin((Math.PI * camera) / end);
+    const parallax = parallaxAt(camera);
     const frames = nodes.map((node, i) => {
       const placement = narrow ? narrowNodes.get(i) : node;
       if (!placement) return null;
       const [nx, ny, size] = placement;
       const depth = depths[i];
-      const x = (nx - camera - (depth - 1) * parallax * (narrow ? 0.28 : 1)) * width;
+      const x = (nx - camera - (depth - 1) * parallax) * width;
       let y = ny * height;
-      const shrink = smooth((x / width + 0.075) / 0.24);
-      const appear = smooth((1.18 - x / width) / 0.19);
+      if (narrow && i === 29) y += endUnit * 0.11;
+      const focus = labels.has(i) ? smooth(1 - Math.abs(x / width - 0.5) / 0.31) : 0;
+      y += (height / 2 - y) * focus;
+      const tileUnit = narrow && i >= 27 ? endUnit : unit;
+      const fullSide = size * tileUnit * (1 + (narrow ? 0.055 : 0.5) * focus);
+      // Give larger portrait prints more travel to complete the same edge motion.
+      const printTravel = narrow ? fullSide * 0.8 : 0;
+      const shrink = smooth((x + width * 0.075) / Math.max(width * 0.24, printTravel));
+      const appear = smooth((width * 1.18 - x) / Math.max(width * 0.19, printTravel));
       // Incoming prints open away from the horizon as they reach the lens.
       y = height * 0.5 + (y - height * 0.5) * (1 - (1 - appear) * depth * 0.17);
       const scale = (0.05 + 0.95 * shrink) * (0.72 + 0.28 * appear);
-      const side = size * unit * scale;
+      const side = fullSide * scale;
       if (i === 25) return { x, y, w: side * 3.1, h: side * 0.51, alpha: shrink * appear };
       return { x, y, w: side * (i === 29 ? 1.12 : 1), h: side, alpha: shrink * appear };
     });
+    if (narrow) {
+      for (const id of features) {
+        const hero = frames[id];
+        for (const i of narrowIds) {
+          if (labels.has(i) || i === 29) continue;
+          const tile = frames[i];
+          const range = (hero.w + tile.w) * 0.5 + unit * 0.066;
+          const retreat = smooth((range + unit * 0.06 - Math.abs(hero.x - tile.x)) / (unit * 0.06));
+          const dy = tile.y - hero.y;
+          tile.y += Math.sign(dy) * Math.max(0, range - Math.abs(dy)) * retreat * hero.alpha;
+        }
+      }
+    } else {
+      // Keep a reading margin as a large plate opens, without detaching the
+      // hairline links from the neighbouring prints.
+      for (const id of features) {
+        const hero = frames[id];
+        const focus = smooth(1 - Math.abs(hero.x / width - 0.5) / 0.33);
+        if (!focus) continue;
+        for (const [i, other] of frames.entries()) {
+          if (labels.has(i) || i >= 25) continue;
+          const dx = other.x - hero.x,
+            dy = other.y - hero.y;
+          const reach = Math.max(Math.abs(dx), Math.abs(dy), 1);
+          const margin = (hero.w + other.w) * 0.5 + unit * 0.048;
+          const lift = Math.max(0, margin / reach - 1) * focus;
+          other.x += dx * lift;
+          other.y += dy * lift;
+          other.alpha *= 1 - 0.26 * focus;
+        }
+      }
+    }
     // The sheet rises behind the moving prints and their fibres.
     if (clock) {
       const sheet = sheetEase(clamp(clock / 0.48));
@@ -349,7 +409,9 @@ export function createGallery(scene, reducedMotion, emblemMotion, sheetEase, onC
         ctx.globalAlpha = 0.46 * (1 - smooth(finale / 0.32)) * Math.min(a.alpha, b.alpha);
         ctx.beginPath();
         ctx.moveTo(a.x, a.y - shift(i));
-        ctx.lineTo(b.x, b.y - shift(next));
+        // The incoming diagonal meets the upper right of the portrait print.
+        if (narrow && next === 29) ctx.lineTo(b.x + b.w / 2, b.y - b.h / 2 - shift(next));
+        else ctx.lineTo(b.x, b.y - shift(next));
         ctx.stroke();
       }
     }
@@ -374,6 +436,7 @@ export function createGallery(scene, reducedMotion, emblemMotion, sheetEase, onC
           f.w,
           f.h,
         );
+        if (labels.has(i)) printFrame(ctx, features.indexOf(i), x, y, f.w, f.h);
         ctx.strokeStyle = '#31282070';
         ctx.lineWidth = 0.8;
         ctx.strokeRect(x, y, f.w, f.h);
@@ -385,14 +448,14 @@ export function createGallery(scene, reducedMotion, emblemMotion, sheetEase, onC
       const hero = frames[29];
       const x = narrow ? hero.x - hero.w / 2 : width * (0.075 + (1 - endpoint) * 0.36);
       const y = narrow
-        ? hero.y - hero.h / 2 - width * 0.13 - height * finale
+        ? hero.y - hero.h / 2 - endUnit * 0.17 - height * finale
         : height * (0.35 - finale * 0.95);
-      const em = Math.min(width * (narrow ? 0.134 : 0.082), height * 0.17);
+      const em = narrow ? endUnit * 0.12 : Math.min(width * 0.082, height * 0.17);
       ctx.fillStyle = '#25201c';
       ctx.font = 'italic ' + em * 0.62 + 'px Didot, Georgia, serif';
       ctx.fillText('This is', x, y);
       if (logo.complete && logo.naturalWidth) {
-        const logoWidth = Math.min(width * (narrow ? 0.46 : 0.29), em * 4.2);
+        const logoWidth = narrow ? endUnit * 0.56 : Math.min(width * 0.29, em * 4.2);
         ctx.drawImage(logo, x, y + em * 0.3, logoWidth, logoWidth / 7);
       }
       if (clock) union.type(finale, clock, width, height, !joinClock);
@@ -456,6 +519,7 @@ export function createGallery(scene, reducedMotion, emblemMotion, sheetEase, onC
     render();
   }
   function seek(value, damping = wheelDampingMs) {
+    clearTimeout(wheelStop);
     dampingMs = damping;
     const previous = target;
     target = value >= joinPage ? Math.min(value, limit) : value > 1 ? unionPage : clamp(value);
@@ -497,17 +561,48 @@ export function createGallery(scene, reducedMotion, emblemMotion, sheetEase, onC
     // shared by all packets until the next paint, regardless of device.
     const lead = (target - painted) * travel * Math.sign(delta);
     const budget = Math.min(width * 0.5, travel * 0.6);
-    const pixels = Math.min(Math.abs(delta) * 0.72, Math.max(0, budget - lead));
+    const gain = footerTrack ? 0.85 : Math.min(1.5, Math.max(0.85, width / 960));
+    const pixels = Math.min(Math.abs(delta) * gain, Math.max(0, budget - lead));
     pan(Math.sign(delta) * pixels);
+    if (!footerTrack && target > 0 && target < 1) {
+      const next = nextStop(delta > 0);
+      if (Math.abs(next - target) * travel < 0.18 * width)
+        wheelStop = setTimeout(() => seek(next), 165);
+    }
   }
 
   function grab() {
+    clearTimeout(wheelStop);
     if (turning()) return;
     if (target >= joinPage) seek(joinPage + footerPosition);
     else if (target <= 1) seek(pos);
   }
 
-  function release(speed) {
+  function nextStop(forward) {
+    return forward
+      ? (travelStops.find((n) => n > target + 0.0001) ?? 1)
+      : (travelStops
+          .slice()
+          .reverse()
+          .find((n) => n < target - 0.0001) ?? 0);
+  }
+
+  function release(speed, start) {
+    if (target <= 1 && start <= 1) {
+      // A short flick reaches the next print. A deliberate long scrub may
+      // cross several, but momentum alone never skips a reading position.
+      const span = approach + end;
+      const direction = Math.sign(target - start);
+      const travel = (target - start) * span;
+      const lead = Math.max(0, Math.min(0.22, (direction * speed * 122) / width));
+      const goal = target + (direction * lead) / span;
+      const nearest = (v) =>
+        travelStops.reduce((a, b) => (Math.abs(v - a) <= Math.abs(v - b) ? a : b));
+      let landing = nearest(goal);
+      if (landing === start && Math.abs(travel) + lead > 0.22) landing = nextStop(direction > 0);
+      seek(landing, 102);
+      return;
+    }
     if (!reducedMotion.matches && canPan(speed)) {
       const reach = Math.min(Math.abs(speed) * glideDampingMs, width * 0.85);
       pan(Math.sign(speed) * reach, false, glideDampingMs);
@@ -549,10 +644,7 @@ export function createGallery(scene, reducedMotion, emblemMotion, sheetEase, onC
     else if (target === joinPage) seek(forward ? limit : unionPage);
     else if (target === unionPage) seek(forward ? joinPage : 1);
     else if (target === 1 && forward) seek(unionPage);
-    else
-      seek(
-        forward && !target ? approach / (approach + end) : clamp(target + (forward ? 0.18 : -0.18)),
-      );
+    else seek(nextStop(forward), 116);
   }
   return {
     size,
@@ -571,6 +663,9 @@ export function createGallery(scene, reducedMotion, emblemMotion, sheetEase, onC
     limit,
     joinPage,
     unionPage,
+    get caption() {
+      return labels.get(features[travelStops.indexOf(target) - 1]);
+    },
     get active() {
       return pos > 0 || target > 0;
     },

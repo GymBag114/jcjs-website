@@ -14,6 +14,7 @@ const planes = [...document.querySelectorAll('[data-depth]')].map((element) => (
   element,
   depth: Number(element.dataset.depth),
 }));
+const photographs = [...document.querySelectorAll('.plane img')];
 const pageButton = document.querySelector('.page-turn');
 const notice = document.querySelector('.notice');
 const themeColor = document.querySelector('meta[name="theme-color"]');
@@ -41,7 +42,7 @@ const gallery = createGallery(
             : value === 1
               ? '未竟之塔 · 画廊终点'
               : value
-                ? '未竟之塔 · 横向画廊'
+                ? '未竟之塔 · ' + (gallery.caption || '横向画廊')
                 : '未竟之塔 · Introducing JCJS';
     if (scene.getAttribute('aria-label') !== label) {
       scene.setAttribute('aria-label', label);
@@ -130,7 +131,9 @@ function advancePrint() {
 }
 
 function canWarm() {
-  return !constrainedRendering && !document.hidden && !onPrint && !intro.active;
+  return (
+    !document.hidden && !onPrint && !intro.active && photographs.every((image) => image.complete)
+  );
 }
 
 function scheduleWarmup() {
@@ -146,7 +149,7 @@ function warmNext(deadline) {
   do {
     if (!printReady) advancePrint();
     else if (!gallery.warmNextTile()) return;
-  } while (deadline && deadline.timeRemaining() > 4);
+  } while (!constrainedRendering && deadline && deadline.timeRemaining() > 9);
   scheduleWarmup();
 }
 
@@ -218,10 +221,11 @@ async function toggleFullscreen() {
 const navigation = bindNavigation(scene, gallery, {
   onPrint: () => onPrint,
   introActive: () => intro.active,
+  finishIntro: intro.finish,
   busy: () => intro.active || performance.now() < lockedUntil,
   turnPage,
   beginLandscapeWipe,
-  hitTower: towerDust.hitTest,
+  hitTower: (x, y) => !reducedMotion.matches && towerDust.hitTest(x, y),
   brush: (event) => {
     if (!reducedMotion.matches) towerDust.brush(event);
   },
@@ -306,11 +310,9 @@ pageButton.addEventListener('click', () => {
 document.addEventListener('fullscreenchange', resize);
 document.addEventListener('keydown', (event) => {
   if (event.altKey || event.ctrlKey || event.metaKey) return;
-  if (intro.active) {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      intro.finish();
-    }
+  if (intro.active && event.key === 'Escape') {
+    event.preventDefault();
+    intro.finish();
     return;
   }
   if (
@@ -326,8 +328,9 @@ document.addEventListener('keydown', (event) => {
     ].includes(event.key)
   ) {
     event.preventDefault();
+    if (intro.active) intro.finish();
     navigation.key(event);
-  } else if (event.repeat) return;
+  } else if (intro.active || event.repeat) return;
   else if (event.key.toLowerCase() === 'f') {
     event.preventDefault();
     toggleFullscreen();
@@ -343,7 +346,7 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-for (const image of document.querySelectorAll('.plane img')) {
+for (const image of photographs) {
   image.addEventListener(
     'error',
     () => {
@@ -354,8 +357,8 @@ for (const image of document.querySelectorAll('.plane img')) {
   image.addEventListener(
     'load',
     () => {
-      // A photograph that arrives late changes the print it is inked from.
-      invalidatePrint();
+      // Only the sky and tower are printed into the poster.
+      if (image.closest('.sky, .tower')) invalidatePrint();
       if (onPrint) preparePrint();
       else scheduleWarmup();
       if (gallery.active) gallery.size();
@@ -367,7 +370,7 @@ resize();
 
 if (new URLSearchParams(location.search).get('page') === 'join') {
   intro.finish();
-  turnPage(true);
+  turnPage(true, 0);
   gallery.seek(gallery.joinPage);
   gallery.finish();
   lockedUntil = 0;

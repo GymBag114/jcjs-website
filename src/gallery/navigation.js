@@ -3,7 +3,17 @@
 export function bindNavigation(
   scene,
   gallery,
-  { onPrint, busy, introActive, turnPage, beginLandscapeWipe, hitTower, brush, endTouch },
+  {
+    onPrint,
+    busy,
+    introActive,
+    finishIntro,
+    turnPage,
+    beginLandscapeWipe,
+    hitTower,
+    brush,
+    endTouch,
+  },
 ) {
   const blocked = () => busy() || gallery.turning();
   function step(forward) {
@@ -20,10 +30,10 @@ export function bindNavigation(
     pendingFrame = 0;
   }
   function moveKey({ direction, page, repeat }) {
-    if (!repeat && gallery.target >= gallery.joinPage) {
-      gallery.step(direction > 0);
+    if (!repeat) {
+      step(direction > 0);
     } else if (onPrint() && gallery.canPan(direction)) {
-      const fraction = page ? 0.95 : repeat ? 0.055 : 0.48;
+      const fraction = page ? 0.95 : 0.055;
       gallery.pan(direction * scene.clientWidth * fraction);
     } else step(direction > 0);
   }
@@ -69,12 +79,58 @@ export function bindNavigation(
     } else move();
   }
 
-  let lastWheel = -Infinity,
-    lastDelta = 0,
-    wheelDistance = 0;
-  let consumed = false;
-  let wheelTurnLocked = false;
-  scene.addEventListener(
+  // A trackpad can start a second stroke before the momentum of the first
+  // one has stopped. Group input by timing and force, independent of the
+  // pointer position and of which layer is currently under it.
+  let wheel = null;
+  function beginStroke(delta, time) {
+    return {
+      direction: Math.sign(delta),
+      last: time,
+      peakAt: time,
+      peak: Math.abs(delta),
+      trough: Math.abs(delta),
+      varied: false,
+      distance: 0,
+      consumed: false,
+      duringTurn: blocked(),
+    };
+  }
+
+  function registerWheel(delta, now) {
+    const amount = Math.abs(delta);
+    const reversed = wheel && Math.sign(delta) !== wheel.direction;
+    // A trackpad burst can arrive in uneven batches across a busy wipe.
+    // Give it time to finish, while still accepting separate wheel notches.
+    const notch = wheel?.consumed && !wheel.varied;
+    const quiet = !wheel || now - wheel.last >= (notch ? 96 : 320);
+    // A fast second swipe can overlap the tail on high-refresh trackpads.
+    // Require both a relative rise and a real pixel increase so a bounce
+    // from e.g. 2 to 4 px does not queue an extra turn.
+    if (!quiet && reversed && wheel.consumed && amount < 3) return false;
+    const renewed =
+      !quiet &&
+      wheel.consumed &&
+      now - wheel.peakAt >= 48 &&
+      wheel.trough <= wheel.peak * 0.5 &&
+      amount >= wheel.trough + Math.max(6, wheel.trough * 0.65);
+    if (quiet || reversed || renewed) {
+      wheel = beginStroke(delta, now);
+      if (reversed && onPrint() && !blocked()) gallery.grab();
+    } else {
+      wheel.last = now;
+      if (amount !== wheel.peak) wheel.varied = true;
+      if (amount >= wheel.peak) {
+        wheel.peakAt = now;
+        wheel.peak = wheel.trough = amount;
+      } else wheel.trough = Math.min(wheel.trough, amount);
+    }
+    return !wheel.consumed;
+  }
+
+  // Listen on the viewport so a latched wheel sequence survives a layer
+  // (including the JOIN link) becoming hidden underneath a fixed cursor.
+  window.addEventListener(
     'wheel',
     (event) => {
       if (event.ctrlKey || zoomed()) return;
@@ -86,56 +142,24 @@ export function bindNavigation(
       const delta = horizontal ? dx : dy;
       if (!delta) return;
       event.preventDefault();
-      const now = event.timeStamp;
-      const gap = now - lastWheel;
-      const reversed = delta * lastDelta < 0;
-      lastWheel = now;
-      lastDelta = delta;
-      // Wheel has no portable end-of-gesture marker. Keep the turn locked
-      // through the wipe, then require a quiet gap before the next burst.
-      if (gallery.turning() || (drag?.mode === 'wipe' && gallery.active)) {
-        wheelTurnLocked = true;
-        wheelDistance = 0;
-        return;
-      }
-      if (wheelTurnLocked && gap <= 220) return;
-      wheelTurnLocked = false;
+      if (drag?.mode === 'wipe' || !registerWheel(delta, event.timeStamp)) return;
       cancelDrag();
-      // A same-direction wheel burst owns one track or turn. A later
-      // momentum packet must not open the next turn at a track boundary.
-      if (gap > 140 || reversed) {
-        wheelDistance = 0;
-        consumed = false;
-      }
-      if (consumed) return;
-      if (introActive()) return;
-      if (onPrint() && reversed) gallery.grab();
-      if (!blocked() && onPrint() && gallery.canPan(delta)) {
+      if (!wheel.duringTurn && !blocked() && onPrint() && gallery.canPan(delta)) {
         clearPending();
         gallery.panWheel(delta);
         if (gallery.canPan(delta)) return;
       } else {
-        wheelDistance += delta;
-        if (Math.abs(wheelDistance) < 26) return;
-        const distance = wheelDistance;
-        schedule(Math.sign(delta), () => {
-          if (onPrint() && gallery.canPan(distance)) {
-            gallery.panWheel(distance);
-            return;
-          }
-          const from = gallery.target;
-          step(distance > 0);
-          if (
-            from !== gallery.target &&
-            (from === gallery.unionPage || gallery.target === gallery.unionPage)
-          )
-            wheelTurnLocked = true;
-        });
+        wheel.distance += Math.abs(delta);
+        if (wheel.distance < 26) return;
+        const direction = wheel.direction;
+        if (introActive() && direction > 0) finishIntro();
+        // Reuse the single pending step used by keyboard navigation. A second
+        // stroke during a wipe advances to the next stop when the wipe ends.
+        schedule(direction, () => step(direction > 0));
       }
-      consumed = true;
-      wheelDistance = 0;
+      wheel.consumed = true;
     },
-    { passive: false },
+    { capture: true, passive: false },
   );
 
   const zoomed = () => (window.visualViewport?.scale ?? 1) > 1.01;
@@ -150,13 +174,7 @@ export function bindNavigation(
       clearPending();
       return;
     }
-    if (
-      introActive() ||
-      gallery.turning() ||
-      zoomed() ||
-      event.button !== 0 ||
-      event.target.closest('button')
-    )
+    if (gallery.turning() || zoomed() || event.button !== 0 || event.target.closest('button'))
       return;
     clearPending();
     if (onPrint() && !blocked()) gallery.grab();
@@ -174,7 +192,7 @@ export function bindNavigation(
       origin: 0,
       progress: 0,
       panned: false,
-      waiting: blocked(),
+      waiting: blocked() && !introActive(),
       tower:
         event.pointerType === 'touch' &&
         onPrint() &&
@@ -202,7 +220,11 @@ export function bindNavigation(
       if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
       drag.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
       const distance = drag.axis === 'x' ? dx : dy;
-      if (drag.waiting) drag.mode = 'waiting';
+      // A real upward swipe can start the first turn during the intro.
+      // A tap or the first finger of a pinch must not dismiss it.
+      if (introActive() && drag.axis === 'y' && distance > 0) finishIntro();
+      if (introActive()) drag.mode = 'idle';
+      else if (drag.waiting) drag.mode = 'waiting';
       else if (drag.tower && drag.axis === 'x') {
         drag.mode = 'brush';
         brush({ clientX: drag.x, clientY: drag.y });
@@ -219,8 +241,9 @@ export function bindNavigation(
     if (!delta) return;
     if (drag.mode === 'pan') {
       drag.panned = true;
-      const excess = gallery.pan(delta, true);
-      if (Math.abs(excess) > 0.01) startWipe(Math.sign(excess), distance - excess);
+      // The endpoint is a composition of its own. Require another gesture
+      // before the UNION timeline (or a reverse page turn) can begin.
+      gallery.pan(delta, true);
     }
     if (drag.mode === 'wipe') {
       const travel = (distance - drag.origin) * drag.direction;
@@ -242,17 +265,12 @@ export function bindNavigation(
   scene.addEventListener('pointerup', (event) => {
     if (drag?.id !== event.pointerId) return;
     movePointer(event);
-    const { mode, last, speed, time, direction, origin, progress, wipe } = drag;
+    const { mode, last, speed, time, direction, origin, progress, wipe, start } = drag;
     drag = null;
     const releaseSpeed = event.timeStamp - time < 100 ? speed : 0;
-    if (mode === 'pan') gallery.release(releaseSpeed);
+    if (mode === 'pan') gallery.release(releaseSpeed, start);
     if (mode === 'wipe') {
       const travel = (last - origin) * direction;
-      if (gallery.active) {
-        wheelTurnLocked = true;
-        lastWheel = event.timeStamp;
-        wheelDistance = 0;
-      }
       wipe.settle(
         progress >= 0.5 ||
           (releaseSpeed * direction >= -0.2 &&
@@ -286,6 +304,7 @@ export function bindNavigation(
     if (event.target === scene && event.pointerId === drag?.id) cancelDrag();
   });
   window.addEventListener('blur', () => {
+    wheel = null;
     clearPending();
     cancelDrag();
   });

@@ -1,12 +1,12 @@
+import { dial, plan, register } from './engraving.js';
 import { constrainedRendering, printDensity } from '../core/render-budget.js';
 import { printGrain, getPaperGrain } from './paper.js';
 
 // Two ink passes let the broad shapes settle before the fine engraving appears.
 const towerPrint = (() => {
   const ink = '#292622',
-    red = '#a32b20',
+    red = '#a21812',
     paper = '#eee9df';
-  const stone = document.querySelector('.stones img');
   const facade = document.querySelector('.tower img');
   const landscape = document.querySelector('.sky img');
   const masses = document.querySelector('.print-masses');
@@ -16,7 +16,6 @@ const towerPrint = (() => {
   const orbits = document.querySelector('.print-orbits');
   const meridians = document.querySelector('.print-meridians');
   const dots = document.querySelector('.print-dots');
-  const satellitesLayer = document.querySelector('.print-satellites');
   const rings = document.querySelectorAll('.print-ring');
   let grain;
   const photoCache = new WeakMap();
@@ -46,7 +45,7 @@ const towerPrint = (() => {
   }
 
   function photo(ctx, image, x, y, w, h, alpha) {
-    if (!image.naturalWidth) return;
+    if (!image.complete || !image.naturalWidth) return;
     let plate = photoCache.get(image);
     if (!plate) {
       plate = document.createElement('canvas');
@@ -89,27 +88,13 @@ const towerPrint = (() => {
     ctx.fill();
   }
 
-  function architecturalRing(ctx, x, y, radius, thickness) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, Math.PI * 2);
-    ctx.arc(x, y, radius - thickness, 0, Math.PI * 2, true);
-    ctx.clip('evenodd');
-    ctx.fillStyle = '#a5a198';
-    ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
-    photo(ctx, stone, x - radius, y - radius, radius * 2, radius * 2, 0.52);
-    ctx.fillStyle = ctx.createPattern(grain, 'repeat');
-    ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
-    ctx.restore();
-  }
-
   function bladePoints(w, cx, cy, r) {
     // Four cardinal tips and four concave corners share one rotated axis.
     // All lengths use the same units so the star retains its geometry on phones.
     const portrait = w < 720;
     const longAxis = portrait ? w * 0.92 : Math.min(w * 0.65, 990);
     const shortAxis = portrait ? w * 0.78 : 650;
-    const waist = portrait ? w * 0.15 : r * 0.3;
+    const waist = portrait ? w * 0.078 : r * 0.17;
     const points = [
       [longAxis, 0],
       [waist, waist],
@@ -130,25 +115,32 @@ const towerPrint = (() => {
   function broadPass(ctx, w, portrait) {
     ctx.fillStyle = paper;
     ctx.fillRect(0, 0, w, 900);
-    photo(ctx, landscape, 0, 0, w, 900, 0.075);
+    photo(ctx, landscape, 0, 0, w, 900, 0.048);
     ctx.fillStyle = ctx.createPattern(grain, 'repeat');
     ctx.fillRect(0, 0, w, 900);
-    // Short calibrated marks act as the edges of the physical print.
-    const count = portrait ? 9 : 17;
-    ctx.fillStyle = ink;
-    for (const y of [51, 849]) {
-      for (let i = 0; i < count; i++) {
-        if (y > 800 && Math.abs(i / (count - 1) - 0.5) < 0.105) continue;
-        ctx.fillRect(21 + ((w - 46) * i) / (count - 1), y, 4, 4);
-      }
-    }
-    ctx.strokeStyle = 'rgba(101,62,48,.35)';
-    ctx.lineWidth = 0.7;
-    for (const y of [266, 636]) {
-      ctx.beginPath();
+    const inset = Math.min(48, w * 0.066);
+    const span = w - 2 * inset;
+    ctx.lineWidth = 0.72;
+    ctx.strokeStyle = '#59432d48';
+    ctx.beginPath();
+    for (const y of [52, 270, 630, 848]) {
       ctx.moveTo(0, y);
       ctx.lineTo(w, y);
-      ctx.stroke();
+    }
+    for (const x of [inset, w * 0.5, w - inset]) {
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, 900);
+    }
+    ctx.stroke();
+    for (const y of [52, 848]) {
+      for (const x of [inset, w - inset]) register(ctx, x, y, 11, ink);
+      const count = portrait ? 40 : 120;
+      for (let i = 2; i < count - 1; i++) {
+        if (Math.abs(i / count - 0.5) < 0.11) continue;
+        const length = i % 5 ? 3 : 9;
+        ctx.fillStyle = i % 10 ? '#30271fb0' : red;
+        ctx.fillRect(inset + (span * i) / count, y - length / 2, i % 5 ? 0.96 : 2, length);
+      }
     }
   }
 
@@ -173,8 +165,8 @@ const towerPrint = (() => {
     ctx.clip();
     ctx.fillStyle = red;
     ctx.fillRect(left, top, plateWidth, plateHeight);
-    ctx.globalCompositeOperation = 'luminosity';
-    photo(ctx, landscape, 0, -30, w, 950, 0.27);
+    ctx.globalCompositeOperation = 'multiply';
+    photo(ctx, landscape, 0, -30, w, 950, 0.55);
     ctx.globalCompositeOperation = 'source-over';
     ctx.fillStyle = ctx.createPattern(grain, 'repeat');
     ctx.fillRect(left, top, plateWidth, plateHeight);
@@ -183,15 +175,15 @@ const towerPrint = (() => {
   // Give the rings their complete image bounds. The portion originally outside
   // the viewport becomes visible as the camera passes it.
   function ringLayout(w, portrait) {
-    const radius = portrait ? w * 0.74 : 440;
+    const radius = portrait ? Math.min(77, w * 0.16) : Math.min(w * 0.113, 142);
     const centers = portrait
       ? [
-          [-0.33, 150],
-          [1.33, 690],
+          [0.14, 140],
+          [0.93, 634],
         ]
       : [
-          [0.035, 110],
-          [0.965, 790],
+          [0.156, 209],
+          [0.844, 691],
         ];
     return centers.map(([x, y]) => ({ x, y, radius }));
   }
@@ -206,7 +198,22 @@ const towerPrint = (() => {
     ring.style.cssText = `left:${(x - radius / w) * 100}%;top:${(y - radius) / 9}%;width:${(diameter / w) * 100}%;height:${diameter / 9}%`;
     const ctx = ring.getContext('2d');
     ctx.scale(ring.width / diameter, ring.height / diameter);
-    architecturalRing(ctx, radius, radius, radius, radius * 0.31);
+    if (x < 0.5) {
+      plan(ctx, radius, radius, radius * 0.99);
+    } else {
+      // A partially eclipsed elevation opposite the plan.
+      ctx.translate(radius, radius);
+      dial(ctx, 0, 0, radius * 0.95, ink, 90, 1.5);
+      disc(ctx, 0, 0, radius * 0.82, ink);
+      ctx.globalCompositeOperation = 'source-atop';
+      photo(ctx, facade, -radius * 0.8, -radius, radius * 1.6, radius * 2, 0.7);
+      ctx.globalCompositeOperation = 'destination-out';
+      disc(ctx, -radius * 0.18, -radius * 0.14, radius * 0.6, ink);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = red;
+      ctx.fillRect(-radius, -0.65, radius * 2, 1.3);
+      register(ctx, 0, 0, radius * 0.24, red);
+    }
   }
 
   function bandPass(ctx, w, portrait) {
@@ -229,84 +236,63 @@ const towerPrint = (() => {
 
   function finePass(ctx, w, cx, cy, r, portrait) {
     const tau = Math.PI * 2;
-    ctx.strokeStyle = 'rgba(255,249,232,.53)';
-    ctx.lineWidth = 0.75;
-    for (let i = 0; i < 84; i++) {
-      const a = (i * tau) / 84;
-      const reach = portrait || i % 3 ? r * 1.14 : w + 900;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(a) * r * 0.25, cy + Math.sin(a) * r * 0.25);
-      ctx.lineTo(cx + Math.cos(a) * reach, cy + Math.sin(a) * reach);
-      ctx.stroke();
-    }
-    for (const [scale, width, dash] of [
-      [1.17, 1.7, [1, 4]],
-      [1.105, 1.25, []],
-      [0.89, 0.65, []],
+    const radius = r * 1.04;
+    disc(ctx, cx, cy, radius, red);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, tau);
+    ctx.clip();
+    ctx.globalCompositeOperation = 'multiply';
+    photo(ctx, landscape, cx - r * 1.1, cy - r * 1.1, r * 2.2, r * 2.2, 0.36);
+    ctx.globalCompositeOperation = 'source-over';
+    printGrain(ctx, cx - radius, cy - radius, radius * 2, radius * 2);
+    ctx.fillStyle = '#250a0960';
+    for (let n = -radius; n < radius; n += 3.3) ctx.fillRect(cx - radius, cy + n, radius * 2, 0.56);
+    ctx.restore();
+    for (const [scale, width, color] of [
+      [1.16, 0.65, red],
+      [1.12, 1.45, ink],
+      [0.91, 0.8, '#f0ddc3a6'],
     ]) {
-      ctx.strokeStyle = red;
+      ctx.strokeStyle = color;
       ctx.lineWidth = width;
-      ctx.setLineDash(dash);
       ctx.beginPath();
       ctx.arc(cx, cy, r * scale, 0, tau);
       ctx.stroke();
     }
-    ctx.setLineDash([]);
-    for (let i = 0; i < 60; i++) {
-      const a = (i * tau) / 60 - Math.PI / 2;
-      const x = Math.cos(a),
-        y = Math.sin(a);
-      ctx.strokeStyle = ink;
-      ctx.lineWidth = i % 5 ? 0.7 : 1.2;
-      ctx.beginPath();
-      ctx.moveTo(cx + x * r * 1.105, cy + y * r * 1.105);
-      const end = i % 5 ? 1.122 : 1.145;
-      ctx.lineTo(cx + x * r * end, cy + y * r * end);
-      ctx.stroke();
+    dial(ctx, cx, cy, r * 1.115, ink, portrait ? 120 : 180);
+    for (let i = 0; i < 8; i++) {
+      const a = ((i + 0.5) * tau) / 8;
+      register(ctx, cx + Math.cos(a) * r * 0.91, cy + Math.sin(a) * r * 0.91, r * 0.044, paper);
     }
   }
 
   function placeGeometry(w, cx, cy, r, portrait) {
-    for (const layer of [meridians, dots, satellitesLayer]) layer.replaceChildren();
+    for (const layer of [meridians, dots]) layer.replaceChildren();
     function shape(layer, className, x, y, width, height) {
       const element = document.createElement('i');
       element.className = className;
       element.style.cssText = `left:${(x / w) * 100}%;top:${y / 9}%;width:${(width / w) * 100}%;height:${height / 9}%`;
       layer.append(element);
     }
-    const half = portrait ? 2 : 7;
+    const half = portrait ? 1 : 2;
     for (let i = -half; i <= half; i++) {
       const offset = i / half;
       const rx = w * (0.038 + 0.142 * offset * offset);
       shape(meridians, 'print-meridian', cx + offset * w * 0.385 - rx, 4, rx * 2, 892);
     }
-    for (let i = 0; i < 36; i++) {
-      const angle = ((i + 0.5) * Math.PI * 2) / 36;
-      const radius = r * 0.033;
+    for (let i = 0; i < 12; i++) {
+      const angle = ((i + 0.5) * Math.PI * 2) / 12;
+      const radius = r * 0.012;
       shape(
         dots,
         'print-dot',
-        cx + Math.cos(angle) * r - radius,
-        cy + Math.sin(angle) * r - radius,
+        cx + Math.cos(angle) * r * 1.16 - radius,
+        cy + Math.sin(angle) * r * 1.16 - radius,
         radius * 2,
         radius * 2,
       );
     }
-    const satellites = portrait
-      ? [
-          [0.88, 95, 28],
-          [0.12, 680, 22],
-        ]
-      : [
-          [0.33, -16, 58],
-          [0.72, 26, 57],
-          [0.84, 214, 68],
-          [0.81, 721, 58],
-          [0.27, 920, 73],
-        ];
-    satellites.forEach(([x, y, radius]) =>
-      shape(satellitesLayer, 'print-satellite', w * x - radius, y - radius, radius * 2, radius * 2),
-    );
   }
 
   function bakeEndcap(w, portrait) {
@@ -324,9 +310,9 @@ const towerPrint = (() => {
   function geometryLayout(width, height) {
     const w = (900 * width) / height,
       cx = w / 2,
-      cy = 456;
+      cy = width / height <= 0.8 ? 420 : 456;
     const portrait = width / height <= 0.8;
-    return { w, cx, cy, portrait, r: Math.min(277, w * 0.445) };
+    return { w, cx, cy, portrait, r: Math.min(277, w * 0.392) };
   }
 
   let geometryWidth = 0,

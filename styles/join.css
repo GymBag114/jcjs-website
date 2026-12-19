@@ -5,20 +5,34 @@
   overflow: hidden;
   pointer-events: none;
 }
-.join-portrait .join-surface {
-  --sheet-height: 100vw;
-  inset: 0 auto auto 100%;
-  width: 100svh;
-  height: 100vw;
-  transform-origin: top left;
-  transform: rotate(90deg);
+/* Resolve the portrait surface before the first JavaScript measurement. */
+@media (aspect-ratio < 1/1) {
+  .join-surface {
+    --sheet-height: 100vw;
+    inset: 0 auto auto 100%;
+    width: 100svh;
+    height: 100vw;
+    transform-origin: top left;
+    transform: rotate(90deg);
+  }
 }
-
 /* The canvas prints both colours of the lettering; the overlay follows its
    visible bounds and supplies a focusable hover/touch target. */
 .join-impression {
   pointer-events: auto;
   position: absolute;
+}
+/* The arrow points at the printed disc. Use the actual circular area,
+   leaving the rest of the paper available for gestures. */
+.join-impression::after {
+  content: '';
+  position: absolute;
+  left: var(--disc-left);
+  top: 50%;
+  transform: translateY(-50%);
+  width: var(--disc-size);
+  height: var(--disc-size);
+  border-radius: 50%;
 }
 .join-impression:focus-visible {
   outline: 1px solid #a33428;

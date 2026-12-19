@@ -33,7 +33,7 @@
     font-size: min(calc(var(--paper-w) * 0.155), calc(var(--paper-h) * 0.085));
   }
   .print-title span {
-    font-size: min(calc(var(--paper-w) * 0.111), calc(var(--paper-h) * 0.075));
+    font-size: min(calc(var(--paper-w) * 0.111), calc(var(--paper-h) * 0.057));
   }
   .print-title img {
     width: 35%;

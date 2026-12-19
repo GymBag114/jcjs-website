@@ -1,9 +1,11 @@
+import { slip, towerPlates } from './signal.js';
 import { canvasDensity, constrainedRendering } from '../core/render-budget.js';
 
 // Dust carries the pigment and alpha of its point of origin in the tower.
 export function createTowerDust(tower) {
-  const monochrome = new Image();
-  const canvas = tower.querySelector('canvas');
+  const source = tower.querySelector('img');
+  let monochrome, tear;
+  const canvas = tower.querySelector('.tower-dust');
   const width = 756,
     height = 1133,
     bleed = 224;
@@ -146,7 +148,7 @@ export function createTowerDust(tower) {
   }
 
   function sampleCoverage(image) {
-    if (coverage || !image.naturalWidth) return;
+    if (coverage || !image.complete || !image.naturalWidth) return;
     const sample = surface(columns, rows).getContext('2d');
     sample.drawImage(image, 0, 0, columns, rows);
     try {
@@ -163,20 +165,13 @@ export function createTowerDust(tower) {
     if (col < 0 || col >= columns || row < 0 || row >= rows) return false;
     sampleCoverage(tower.querySelector('img'));
     const hit = coverage && coverage[(row * columns + col) * 4 + 3] >= 32;
-    if (hit) loadMonochrome();
     return hit;
-  }
-
-  function loadMonochrome() {
-    if (!monochrome.src) {
-      monochrome.src = new URL('../../assets/images/tower-monochrome.webp', import.meta.url).href;
-    }
   }
 
   function prepare() {
     if (atlas) return true;
-    loadMonochrome();
-    if (!monochrome.complete || !monochrome.naturalWidth) return false;
+    monochrome = towerPlates(source)?.black;
+    if (!monochrome) return false;
     // The resting masonry and every dust tile share the baked monochrome plate.
     const thumb = surface(columns, rows),
       sample = thumb.getContext('2d');
@@ -265,7 +260,7 @@ export function createTowerDust(tower) {
       batch.id = -1;
       batch.marks.length = 0;
     }
-    last = null;
+    last = tear = null;
     clock = 0;
     settleStart = null;
     tower.classList.remove('dusting', 'dust-settling');
@@ -291,6 +286,16 @@ export function createTowerDust(tower) {
     }
     ctx.clearRect(-bleed, -bleed, width + bleed * 2, height + bleed * 2);
     ctx.drawImage(monochrome, 0, 0);
+    if (tear && now - tear.time < 200) {
+      const energy = tear.speed * Math.exp((tear.time - now) / 76);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(tear.x - 160, tear.y - 108, 320, 216);
+      ctx.clip();
+      slip(ctx, monochrome, 0, 0, width, height, energy * 0.72, Math.floor(now / 50),
+        { focus: tear.y / height, count: 3, red: towerPlates(source).red });
+      ctx.restore();
+    }
     ctx.globalCompositeOperation = 'destination-out';
     drawDamage(now);
     ctx.globalCompositeOperation = 'source-over';
@@ -363,6 +368,7 @@ export function createTowerDust(tower) {
       !prepare()
     )
       return;
+    tear = { x, y, speed, time: now };
     birthCredit = Math.min(burst, birthCredit + ((now - lastBudgetTime) * birthsPerSecond) / 1000);
     lastBudgetTime = now;
     const available = Math.min(Math.floor(birthCredit), maxGrains - grains.length, steps * 28);

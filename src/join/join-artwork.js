@@ -188,6 +188,8 @@ export function makeJoinSheet(canvas, w, h, plateRight, emblemMotion) {
     return t * t * t * (10 + t * (-15 + 6 * t));
   };
   return {
+    discLeft: cx - r,
+    discSize: 2 * r,
     draw(ctx, clock, fold, phase = 0, extension = 0) {
       // The broad pass leads; the satellite and engraving catch up on the
       // same front/tail curve as the site emblem, rather than sliding rigidly.

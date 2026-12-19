@@ -76,8 +76,8 @@
 .print-dot {
   background: #a32b20;
 }
-.print-satellite {
-  background: #292622;
+.print-ring {
+  mix-blend-mode: multiply;
 }
 .scene[data-page='print'] .print-geometry i {
   opacity: 1;
@@ -118,12 +118,12 @@
   font-style: italic;
   line-height: 0.82;
   font-size: min(calc(var(--paper-w) * 0.106), calc(var(--paper-h) * 0.17));
-  letter-spacing: -0.075em;
-  mix-blend-mode: screen;
+  letter-spacing: -0.055em;
+  text-rendering: optimizeLegibility;
   clip-path: inset(-30% 50%);
 }
 .print-title span {
-  font-size: min(calc(var(--paper-w) * 0.071), calc(var(--paper-h) * 0.121));
+  font-size: min(calc(var(--paper-w) * 0.066), calc(var(--paper-h) * 0.089));
 }
 .print-title img {
   width: 26%;
